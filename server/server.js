@@ -13,6 +13,8 @@ const PORT = Number(process.env.PORT || 8080);
 const MAX_PAYLOAD = 1024 * 1024;
 const ROOM_LIMIT = 4;
 const RATE_LIMIT = 120; // packets per second per client
+const HEARTBEAT_MS = 30000;
+const MAX_DATA_KEYS = 32;
 
 const server = http.createServer((req, res) => {
   if (req.url === '/health') {
@@ -117,6 +119,9 @@ wss.on('connection', (ws) => {
   clients.set(id, client);
   send(ws, { t: 'welcome', id, version: 1 });
 
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch (_) { return; }
@@ -150,8 +155,10 @@ wss.on('connection', (ws) => {
         rooms.set(room.id, room);
         client.roomId = room.id;
         send(ws, { t: 'lobby.created', connect: 1, id: room.id });
-        send(ws, { t: 'lobby.joined', id: room.id, response: 0, host_id: room.hostId });
+        // Snapshot first: the client reads the member list on lobby.joined,
+        // like Steam, where members are known when the join callback fires.
         notifySnapshot(room);
+        send(ws, { t: 'lobby.joined', id: room.id, response: 0, host_id: room.hostId });
         emitMemberChange(room, client.id, 1); // ENTERED
         broadcastRoomList();
         break;
@@ -159,6 +166,11 @@ wss.on('connection', (ws) => {
 
       case 'room.join': {
         const room = rooms.get(Number(msg.id));
+        if (room && room.members.has(client.id)) {
+          // Re-joining your own room would dissolve it in leaveRoom() first.
+          send(ws, { t: 'lobby.joined', id: room.id, response: 0, host_id: room.hostId });
+          return;
+        }
         if (!room || room.started || room.members.size >= room.limit) {
           send(ws, { t: 'lobby.joined', id: Number(msg.id), response: room ? 3 : 1, host_id: 0 });
           return;
@@ -166,8 +178,8 @@ wss.on('connection', (ws) => {
         leaveRoom(client);
         room.members.add(client.id);
         client.roomId = room.id;
-        send(ws, { t: 'lobby.joined', id: room.id, response: 0, host_id: room.hostId });
         notifySnapshot(room);
+        send(ws, { t: 'lobby.joined', id: room.id, response: 0, host_id: room.hostId });
         emitMemberChange(room, client.id, 1);
         broadcastRoomList();
         break;
@@ -181,7 +193,9 @@ wss.on('connection', (ws) => {
       case 'lobby.setdata': {
         const room = rooms.get(client.roomId);
         if (!room || room.hostId !== client.id) return;
-        room.data[String(msg.key)] = String(msg.value ?? '');
+        const key = String(msg.key).slice(0, 64);
+        if (!(key in room.data) && Object.keys(room.data).length >= MAX_DATA_KEYS) return;
+        room.data[key] = String(msg.value ?? '').slice(0, 1024);
         broadcastRoomList();
         notifySnapshot(room);
         break;
@@ -248,6 +262,17 @@ wss.on('connection', (ws) => {
     broadcastRoomList();
   });
 });
+
+// A phone that sleeps or loses signal leaves a half-open socket that never
+// fires 'close'; without this its room (and a vanished host) stays forever.
+const heartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, HEARTBEAT_MS);
+wss.on('close', () => clearInterval(heartbeat));
 
 // Only nginx is the public entry point; the relay itself stays local.
 server.listen(PORT, '127.0.0.1', () => {

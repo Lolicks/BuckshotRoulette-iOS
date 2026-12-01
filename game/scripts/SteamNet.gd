@@ -102,8 +102,7 @@ func _process(_delta: float) -> void:
 		var had_lobby := LOBBY_ID != 0
 		_reset_session_state()
 		if had_lobby:
-			lobby_joined.emit(0, 0, false, CHAT_ROOM_ENTER_RESPONSE_DOESNT_EXIST)
-			persona_state_change.emit(0, 0)
+			_drop_lobby()
 		var now := Time.get_ticks_msec() / 1000.0
 		if now >= _reconnect_at:
 			_reconnect_at = now + 3.0
@@ -124,6 +123,21 @@ func _reset_session_state() -> void:
 	_incoming.clear()
 	_outgoing.clear()
 	logged_in = false
+
+# The relay dissolved our room (host left) or the connection dropped. Steam
+# would keep GlobalSteam in sync on its own; here nobody else clears it, so a
+# stale LOBBY_ID would block CreateLobby() and keep packet reading alive.
+func _drop_lobby() -> void:
+	# Refresh the player list while GlobalSteam still has a lobby id, otherwise
+	# the persona handler ignores the event.
+	persona_state_change.emit(0, 0)
+	var global_steam := get_node_or_null("/root/GlobalSteam")
+	if global_steam != null:
+		global_steam.LOBBY_ID = 0
+		global_steam.HOST_ID = 0
+		global_steam.LOBBY_MEMBERS.clear()
+		global_steam.USER_ID_LIST_TO_IGNORE.clear()
+	lobby_joined.emit(0, 0, false, CHAT_ROOM_ENTER_RESPONSE_DOESNT_EXIST)
 
 func _handle_message(text: String) -> void:
 	var msg = JSON.parse_string(text)
@@ -157,8 +171,7 @@ func _handle_message(text: String) -> void:
 			if id == 0 and str(msg.get("reason", "")) == "host_left":
 				_reset_session_state()
 				# Not a successful join: the room was dissolved.
-				lobby_joined.emit(0, 0, false, CHAT_ROOM_ENTER_RESPONSE_DOESNT_EXIST)
-				persona_state_change.emit(0, 0)
+				_drop_lobby()
 			elif response == CHAT_ROOM_ENTER_RESPONSE_SUCCESS:
 				LOBBY_ID = id
 				HOST_ID = int(msg.get("host_id", 0))

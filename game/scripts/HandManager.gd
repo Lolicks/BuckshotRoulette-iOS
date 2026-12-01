@@ -74,8 +74,9 @@ func PickupItemFromTable(itemName : String):
 	if (whichGridSide == "right"): animator_dealerHeadLook.play("dealer look right")
 	else: animator_dealerHeadLook.play("dealer look left")
 	if (stealing):
-		if (whichGridSide == "right"): cam.BeginLerp("player item grid right")
-		else: cam.BeginLerp("player item grid left")
+		# Dealer's right is the player's left: the grids face each other.
+		if (whichGridSide == "right"): cam.BeginLerp("player item grid left")
+		else: cam.BeginLerp("player item grid right")
 		var amountArray : Array[AmountResource] = amounts.array_amounts
 		for res in amountArray:
 			if res.itemName == itemName:
